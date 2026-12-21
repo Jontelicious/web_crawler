@@ -7,7 +7,7 @@ class TestCrawl(unittest.TestCase):
         """Test normalize_url with https URL."""
         input_url = "https://blog.boot.dev/path"
         actual = normalize_url(input_url)
-        expected = "blog.boot.dev/path"
+        expected = "https://blog.boot.dev/path"
         self.assertEqual(actual, expected)
 
 
@@ -15,7 +15,7 @@ class TestCrawl(unittest.TestCase):
         """Test normalize_url with http URL."""
         input_url = "http://blog.boot.dev/path"
         actual = normalize_url(input_url)
-        expected = "blog.boot.dev/path"
+        expected = "http://blog.boot.dev/path"
         self.assertEqual(actual, expected)
 
 
@@ -23,7 +23,7 @@ class TestCrawl(unittest.TestCase):
         """Test normalize_url with https URL and trailing slash."""
         input_url = "https://blog.boot.dev/path/"
         actual = normalize_url(input_url)
-        expected = "blog.boot.dev/path"
+        expected = "https://blog.boot.dev/path/"
         self.assertEqual(actual, expected)
 
 
@@ -31,8 +31,33 @@ class TestCrawl(unittest.TestCase):
         """Test normalize_url with http URL and trailing slash."""
         input_url = "http://blog.boot.dev/path/"
         actual = normalize_url(input_url)
-        expected = "blog.boot.dev/path"
+        expected = "http://blog.boot.dev/path/"
         self.assertEqual(actual, expected)
+
+    def test_normalize_url_canonicalizes_hostname_port_and_fragment(self):
+        self.assertEqual(
+            normalize_url("HTTPS://EXAMPLE.invalid:443/search?q=%2F#results"),
+            "https://example.invalid/search?q=%2F",
+        )
+        self.assertEqual(normalize_url("http://example.invalid:8080"), "http://example.invalid:8080/")
+
+    def test_document_base_uses_first_valid_href(self):
+        html = """
+            <base href="javascript:void(0)">
+            <base href="https://[broken">
+            <base href="http://bad host/">
+            <base href="../assets/">
+            <base href="/ignored/">
+            <a href="next?order=1">Next</a><img src="logo.png">
+        """
+        page = extract_page_data(html, "https://example.invalid/docs/chapter/")
+        self.assertEqual(page["outgoing_links"], ["https://example.invalid/docs/assets/next?order=1"])
+        self.assertEqual(page["image_urls"], ["https://example.invalid/docs/assets/logo.png"])
+
+    def test_invalid_document_bases_fall_back_to_response_url(self):
+        html = '<base href="data:text/html,test"><base href="http://"><a href="next">Next</a>'
+        page = extract_page_data(html, "http://example.invalid/docs/index.html")
+        self.assertEqual(page["outgoing_links"], ["http://example.invalid/docs/next"])
 
 
     def test_get_h1_from_html_basic(self):

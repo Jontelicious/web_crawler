@@ -1,16 +1,53 @@
 import asyncio
-from urllib.parse import urljoin, urlparse
+import zlib
+from collections import deque
+from urllib.parse import quote
 
 import aiohttp
 from bs4 import BeautifulSoup
+from yarl import URL
+
+
+REQUEST_TIMEOUT = 10
+MAX_REDIRECTS = 5
+MAX_ENCODED_BYTES = 2 * 1024 * 1024
+MAX_HTML_BYTES = 2 * 1024 * 1024
+COMPRESSION_WINDOWS = {"gzip": 16 + zlib.MAX_WBITS, "deflate": zlib.MAX_WBITS}
 
 
 def normalize_url(url):
-    parsed_url = urlparse(url)
-    normalized_url = f"{parsed_url.netloc}{parsed_url.path}"
-    if normalized_url.endswith("/"):
-        normalized_url = normalized_url[:-1]
-    return normalized_url
+    origin = URL(url).origin()
+    # Keep existing escapes in the request target, including in the query.
+    target = quote(URL(url, encoded=True).raw_path_qs, safe="!$&'()*+,;=:/?@%")
+    return f"{origin}{target}"
+
+
+def http_origin(url):
+    try:
+        parsed = URL(url)
+        if (
+            parsed.scheme in ("http", "https")
+            and parsed.raw_host
+            and not any(char.isspace() or char == "\\" for char in parsed.raw_host)
+            and parsed.raw_user is None
+            and parsed.raw_password is None
+            and parsed.port
+        ):
+            return parsed.scheme, parsed.raw_host, parsed.port
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def resolve_url(base, reference):
+    path = reference.raw_path
+    if path and not path.startswith("/") and reference.scheme in ("", base.scheme):
+        # Merge raw paths before yarl.join() can split the decoded base path.
+        directory = base.raw_path.rpartition("/")[0]
+        reference = reference.with_path(
+            f"{directory}/{path}", encoded=True, keep_query=True, keep_fragment=True
+        )
+    return base.join(reference)
 
 
 def get_h1_from_html(html):
@@ -34,24 +71,36 @@ def get_first_paragraph_from_html(html):
     return p_tag.get_text() if p_tag else ""
 
 
-def get_urls_from_html(html, base_url):
+def get_resolved_urls(html, base_url, tag, attribute):
     soup = BeautifulSoup(html, "html.parser")
+    base = URL(base_url, encoded=True)
+    for element in soup.find_all("base", href=True):
+        try:
+            reference = URL(element["href"], encoded=True)
+            if reference.scheme and not reference.raw_host:
+                continue
+            candidate = resolve_url(base, reference)
+            if http_origin(str(candidate)) is not None:
+                base = candidate
+                break
+        except ValueError:
+            continue
+
     urls = []
-    for a_tag in soup.find_all("a", href=True):
-        href = a_tag["href"]
-        absolute_url = urljoin(base_url, href)
-        urls.append(absolute_url)
+    for element in soup.find_all(tag, attrs={attribute: True}):
+        try:
+            urls.append(str(resolve_url(base, URL(element[attribute], encoded=True))))
+        except ValueError:
+            continue
     return urls
 
 
+def get_urls_from_html(html, base_url):
+    return get_resolved_urls(html, base_url, "a", "href")
+
+
 def get_images_from_html(html, base_url):
-    soup = BeautifulSoup(html, "html.parser")
-    images = []
-    for img_tag in soup.find_all("img", src=True):
-        src = img_tag["src"]
-        absolute_url = urljoin(base_url, src)
-        images.append(absolute_url)
-    return images
+    return get_resolved_urls(html, base_url, "img", "src")
 
 
 def extract_page_data(html, page_url):
@@ -64,110 +113,122 @@ def extract_page_data(html, page_url):
     }
 
 
+async def read_html_body(response):
+    encoding = ",".join(response.headers.getall("Content-Encoding", ["identity"])).strip().lower()
+    if encoding != "identity" and encoding not in COMPRESSION_WINDOWS:
+        raise ValueError("Unsupported Content-Encoding")
+
+    decoder = None if encoding == "identity" else zlib.decompressobj(COMPRESSION_WINDOWS[encoding])
+    encoded_bytes = 0
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(64 * 1024):
+        encoded_bytes += len(chunk)
+        if encoded_bytes > MAX_ENCODED_BYTES:
+            raise ValueError("Encoded HTML body too large")
+        remaining = MAX_HTML_BYTES - len(body)
+        if decoder is not None:
+            # One extra byte detects overflow without allocating the rest of the expansion.
+            chunk = decoder.decompress(chunk, remaining + 1)
+            if decoder.unused_data:
+                raise ValueError("Unexpected data after compressed HTML")
+        if len(chunk) > remaining:
+            raise ValueError("HTML body too large")
+        body.extend(chunk)
+    if decoder is not None and not decoder.eof:
+        raise ValueError("Incomplete compressed HTML")
+    return body
+
+
 class AsyncCrawler:
     def __init__(self, base_url, max_concurrency=1, max_pages=100):
+        for name, value in (("max_concurrency", max_concurrency), ("max_pages", max_pages)):
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        self.origin = http_origin(base_url)
+        if self.origin is None:
+            raise ValueError("website must be an absolute HTTP(S) URL without credentials")
         self.base_url = base_url
-        self.base_domain = urlparse(base_url).netloc
         self.page_data = {}
-        self.lock = asyncio.Lock()
         self.max_concurrency = max_concurrency
         self.max_pages = max_pages
-        self.semaphore = asyncio.Semaphore(self.max_concurrency)
         self.session = None
-        self.should_stop = False
-        self.all_tasks = set()
-        self.pages_crawled = 0
 
     async def __aenter__(self):
-        self.session = aiohttp.ClientSession(headers={"User-Agent": "BootCrawler/1.0"})
+        self.session = aiohttp.ClientSession(
+            headers={"User-Agent": "BootCrawler/1.0", "Accept-Encoding": "gzip, deflate"},
+            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
+            auto_decompress=False,
+        )
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.session.close()
 
-    async def add_page_visit(self, normalized_url):
-
-        async with self.lock:
-            if self.should_stop is True:
-                return False
-
-            if self.pages_crawled >= self.max_pages:
-                self.should_stop = True
-                print("Reached maximum number of pages to crawl.")
-                for task in self.all_tasks:
-                    task.cancel()
-                return False
-
-            if normalized_url not in self.page_data:
-                self.page_data[normalized_url] = None
-                return True
-            else:
-                return False
+    def enqueue(self, url, pending):
+        if len(self.page_data) >= self.max_pages or http_origin(url) != self.origin:
+            return
+        url = normalize_url(url)
+        if url not in self.page_data:
+            self.page_data[url] = None
+            pending.append(url)
 
     async def get_html(self, url):
-
         try:
-            async with self.session.get(url) as response:
-                if response.status > 399:
-                    print(f"Error: HTTP {response.status} for {url}")
-                    return None
+            for hop in range(MAX_REDIRECTS + 1):
+                async with self.session.get(URL(url, encoded=True), allow_redirects=False) as response:
+                    final_url = str(response.url)
+                    if response.status in (301, 302, 303, 307, 308):
+                        location = response.headers.get("Location")
+                        if not location or hop == MAX_REDIRECTS:
+                            print(f"Error: Missing redirect target or redirect limit reached for {url}")
+                            return None
+                        target = str(resolve_url(response.url, URL(location, encoded=True)))
+                        if http_origin(target) != self.origin:
+                            print(f"Error: Redirect leaves the starting origin for {final_url}")
+                            return None
+                        url = normalize_url(target)
+                        continue
 
-                content_type = response.headers.get("content-type", "")
-                if "text/html" not in content_type:
-                    print(f"Error: Non-HTML content {content_type} for {url}")
-                    return None
+                    if not 200 <= response.status < 300:
+                        print(f"Error: HTTP {response.status} for {url}")
+                        return None
 
-                return await response.text()
-        except Exception as e:
-            print(f"Error fetching {url}: {e}")
-            return None
+                    if response.content_type != "text/html":
+                        print(f"Error: Non-HTML content {response.content_type} for {url}")
+                        return None
 
-    async def crawl_page(self, current_url=None):
-
-        if self.should_stop is True:
-            return
-
-        if urlparse(current_url).netloc != self.base_domain:
-            return
-
-        normalized_url = normalize_url(current_url)
-
-        if not await self.add_page_visit(normalized_url):
-            return
-
-        async with self.semaphore:
-            print(
-                f"Crawling {current_url} (Active: {self.max_concurrency - self.semaphore._value})"
-            )
-            html = await self.get_html(current_url)
-            if html is None:
-                return
-
-        if self.should_stop is True:
-            return
-
-        async with self.lock:
-            page_info = extract_page_data(html, current_url)
-            self.page_data[normalized_url] = page_info
-            self.pages_crawled += 1
-
-        next_urls = get_urls_from_html(html, self.base_url)
-
-        tasks = []
-        for url in next_urls:
-            task = asyncio.create_task(self.crawl_page(url))
-            tasks.append(task)
-            self.all_tasks.add(task)
-
-        if tasks:
-            try:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            finally:
-                for task in tasks:
-                    self.all_tasks.discard(task)
+                    try:
+                        body = await read_html_body(response)
+                    except ValueError as error:
+                        print(f"Error: {error} for {url}")
+                        return None
+                    except zlib.error:
+                        print(f"Error: Malformed compressed HTML for {url}")
+                        return None
+                    html = body.decode(response.charset or "utf-8", errors="replace")
+                    return html, final_url
+        except (aiohttp.ClientError, TimeoutError, ValueError, LookupError) as error:
+            print(f"Error fetching {url}: {type(error).__name__}")
 
     async def crawl(self):
-        await self.crawl_page(self.base_url)
+        pending = deque()
+        self.enqueue(self.base_url, pending)
+        while pending:
+            batch = [pending.popleft() for _ in range(min(len(pending), self.max_concurrency))]
+            async with asyncio.TaskGroup() as group:
+                tasks = {}
+                for url in batch:
+                    print(f"Crawling {url}")
+                    tasks[url] = group.create_task(self.get_html(url))
+            for url, task in tasks.items():
+                result = task.result()
+                if result is None:
+                    continue
+                html, final_url = result
+                page = extract_page_data(html, final_url)
+                self.page_data[url] = page
+                for link in page["outgoing_links"]:
+                    self.enqueue(link, pending)
         return self.page_data
 
 

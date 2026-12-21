@@ -411,6 +411,7 @@ dependencies = [
     { name = "aiohttp" },
     { name = "beautifulsoup4" },
     { name = "requests" },
+    { name = "yarl" },
 ]
 
 [package.metadata]
@@ -418,6 +419,7 @@ requires-dist = [
     { name = "aiohttp", specifier = "==3.12.12" },
     { name = "beautifulsoup4", specifier = "==4.13.4" },
     { name = "requests", specifier = "==2.32.4" },
+    { name = "yarl", specifier = "==1.22.0" },
 ]
 
 [[package]]
