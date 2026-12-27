@@ -1,7 +1,7 @@
 [project]
 name = "web-crawler"
 version = "0.1.0"
-description = "Add your description here"
+description = "A bounded asynchronous Python web crawler with same-origin navigation, HTML extraction, CSV reports and automated loopback tests."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
