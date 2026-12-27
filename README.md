@@ -60,7 +60,34 @@ The crawler writes one row per successfully fetched HTML page to `report.csv` in
 | `outgoing_link_urls` | Resolved links, separated by semicolons |
 | `image_urls` | Resolved image URLs, separated by semicolons |
 
-CSV output is derived from remote HTML. Treat it as untrusted text; inspect it with a text editor or a CSV reader configured not to evaluate spreadsheet formulas.
+By default, the exporter adds the literal prefix `[text] ` (including the trailing
+space) to cells that may be interpreted as formulas. It checks every data cell
+after joining link and image lists. The check looks for `=`, `+`, `-`, `@`, or
+their full-width forms `＝`, `＋`, `－`, `＠`, looking past leading whitespace
+and Unicode control and format characters. A tab, carriage return, or line feed
+in that leading run also triggers the prefix.
+
+The prefix leaves the original content intact after it, but changes the exported
+value, even for harmless text such as `-5`. Other values, the column layout, and
+UTF-8 encoding stay the same. Standard CSV quoting preserves commas, quotes, and
+line breaks within fields.
+
+For consumers that need the original cell values, use `--raw-csv`:
+
+```sh
+uv run --locked python main.py http://127.0.0.1:8000/ 4 25 --raw-csv
+```
+
+Raw mode restores the previous export and warns on stderr because spreadsheets
+may evaluate its cells as formulas.
+
+When importing either export into a spreadsheet, select comma as the field
+delimiter. Selecting semicolon or later splitting the joined link and image
+fields can create cells that were not independently neutralized. The default
+mitigation also depends on the importer retaining the prefix. Import settings
+and later transformations can change how cells are interpreted. Treat either
+export as untrusted data and use a text editor or import it without formula
+evaluation.
 
 ## Implementation
 

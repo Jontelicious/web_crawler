@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import sys
 
 from crawl import crawl_site_async
 from csv_report import write_csv_report
@@ -16,10 +17,17 @@ def positive_int(text):
 
 
 async def main_async():
-    parser = argparse.ArgumentParser(description="Crawl HTML pages on one HTTP(S) origin.")
+    parser = argparse.ArgumentParser(
+        description="Crawl HTML pages on one HTTP(S) origin.", allow_abbrev=False
+    )
     parser.add_argument("website")
     parser.add_argument("max_concurrency", type=positive_int)
     parser.add_argument("max_pages", type=positive_int)
+    parser.add_argument(
+        "--raw-csv",
+        action="store_true",
+        help="export unmodified CSV values; spreadsheets may interpret them as formulas",
+    )
     args = parser.parse_args()
 
     try:
@@ -33,7 +41,13 @@ async def main_async():
         print(f"H1: {data['h1']}")
 
     print(f"Found {len(pages)} total pages!")
-    write_csv_report(page_data)
+    if args.raw_csv:
+        print(
+            "Warning: --raw-csv disables formula neutralization. "
+            "Spreadsheets may interpret untrusted cells as formulas.",
+            file=sys.stderr,
+        )
+    write_csv_report(page_data, raw_csv=args.raw_csv)
     print("Report written to report.csv")
 
 

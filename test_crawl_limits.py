@@ -1,4 +1,5 @@
 import asyncio
+import csv
 import gzip
 import subprocess
 import sys
@@ -39,6 +40,20 @@ class TestLimits(unittest.TestCase):
                     self.assertIn("must be a positive integer", result.stderr)
                     self.assertFalse(Path(directory, "report.csv").exists())
 
+    def test_cli_requires_full_raw_csv_flag(self):
+        script = Path(__file__).with_name("main.py").resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, str(script), "http://127.0.0.1/", "1", "1", "--raw"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("unrecognized arguments: --raw", result.stderr)
+            self.assertFalse(Path(directory, "report.csv").exists())
+
     def test_reservation_merges_hostname_default_port_and_fragment_aliases(self):
         crawler = AsyncCrawler("http://example.invalid/", max_pages=2)
         pending = deque()
@@ -63,6 +78,41 @@ class TestLoopbackCrawler(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runner.cleanup)
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         return f"http://127.0.0.1:{runner.addresses[0][1]}"
+
+    async def test_cli_exports_neutralized_csv_by_default_and_warns_in_raw_mode(self):
+        async def handler(request):
+            return web.Response(content_type="text/html", text="<h1>=1+1</h1><p>Local page</p>")
+
+        url = f"{await self.serve(handler)}/"
+        script = Path(__file__).with_name("main.py").resolve()
+        for flags, heading in (([], "[text] =1+1"), (["--raw-csv"], "=1+1")):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as directory:
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    [sys.executable, str(script), url, "1", "1", *flags],
+                    cwd=directory,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Found 1 total pages!", result.stdout)
+                if flags:
+                    self.assertIn("Warning: --raw-csv", result.stderr)
+                    self.assertIn("as formulas", result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
+                with Path(directory, "report.csv").open(newline="", encoding="utf-8") as file:
+                    self.assertEqual(
+                        list(csv.DictReader(file)),
+                        [{
+                            "page_url": url,
+                            "h1": heading,
+                            "first_paragraph": "Local page",
+                            "outgoing_link_urls": "",
+                            "image_urls": "",
+                        }],
+                    )
 
     async def test_relative_urls_use_final_response_url(self):
         requests = []
