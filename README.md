@@ -113,4 +113,12 @@ The repository also has a [GitHub Actions test workflow](.github/workflows/tests
 
 A small learning and engineering project focused on bounded asynchronous web crawling. The presentation refresh preserves the original implementation, dependency lockfile and tests.
 
+## Attribution and licensing
+
+This project originated as a guided learning project from [Boot.dev](https://www.boot.dev/). I wrote most of the implementation while following the course. The repository may also contain course-provided code snippets, tests and supporting functions.
+
+Subsequent development has focused on bounded asynchronous crawling, response-processing safeguards, CSV formula-injection mitigation and expanded regression coverage.
+
+No repository-wide open-source license is granted. Third-party and course-provided material remains subject to its respective rights and terms.
+
 Part of my [GitHub project collection](https://github.com/Jontelicious) and related to my interests in [cybersecurity and security verification](https://github.com/Jontelicious/cybersecurity-portfolio).
