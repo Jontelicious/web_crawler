@@ -31,12 +31,18 @@ In a separate terminal, create a small synthetic website and serve it on loopbac
 
 ```sh
 site=$(mktemp -d)
-printf '<html><body><h1>Home</h1><p>Local demo</p><a href="about.html">About</a></body></html>\n' > "$site/index.html"
-printf '<html><body><h1>About</h1><p>Second page</p></body></html>\n' > "$site/about.html"
+printf '<html><body><h1>Bastion Demo</h1><p>Synthetic security lab</p><a href="about.html">About</a></body></html>\n' > "$site/index.html"
+printf '<html><body><h1>About</h1><p>=1+1</p></body></html>\n' > "$site/about.html"
 python3 -m http.server 8000 --bind 127.0.0.1 --directory "$site"
 ```
 
 In the repository terminal, run the crawler command from Quick start. Expect two successful pages and a `report.csv` file in the current directory if both requests succeed. Stop the local server with Ctrl+C when finished. The demonstration uses only generated local content.
+
+### Example output
+
+![Actual Web Crawler terminal output showing two successfully crawled local pages and CSV formula-injection mitigation](assets/demo-terminal.png)
+
+This capture shows an actual run against a synthetic loopback website. Two pages were successfully crawled and exported to CSV. The formula-like paragraph `=1+1` was exported as `[text] =1+1`, demonstrating the default formula-injection mitigation.
 
 ## Crawl boundaries
 
@@ -111,7 +117,7 @@ The repository also has a [GitHub Actions test workflow](.github/workflows/tests
 
 ## Project status
 
-A small learning and engineering project focused on bounded asynchronous web crawling. The presentation refresh preserves the original implementation, dependency lockfile and tests.
+A small learning and engineering project focused on bounded asynchronous web crawling. The implementation includes bounded asynchronous crawling, defensive response processing, CSV formula-injection mitigation and automated regression tests.
 
 ## Attribution and licensing
 
